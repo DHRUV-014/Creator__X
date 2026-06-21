@@ -31,7 +31,9 @@ class SocialFiApp extends StatelessWidget {
   }
 }
 
-/// Decides whether to show login or home based on a stored token.
+/// Root of the navigation flow: stored token? -> wallet gate -> dashboard,
+/// otherwise -> login. Keeps auth/wallet routing decisions in one place so the
+/// rest of the app can assume the user is authenticated.
 class _AuthGate extends StatefulWidget {
   const _AuthGate();
 
