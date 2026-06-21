@@ -1,3 +1,23 @@
 .zig-cache/
 zig-out/
 *.o
+
+# Secrets / env
+.env
+**/.env
+*.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Flutter
+socialfi_app/.dart_tool/
+socialfi_app/build/
+
+# IDE
+.idea/
+
+# Flutter generated
+socialfi_app/.flutter-plugins-dependencies

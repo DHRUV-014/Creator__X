@@ -138,6 +138,15 @@ with st.sidebar:
     if jwt_input:
         st.session_state.jwt_token = jwt_input.strip()
 
+    if st.button("🚀 Dev Login (get JWT)", use_container_width=True):
+        code, resp = api_post("/auth/google", body={"id_token": "dev-test-token"})
+        if code == 200 and isinstance(resp, dict):
+            st.session_state.jwt_token = resp.get("access_token", "")
+            st.success("✅ Logged in")
+            st.rerun()
+        else:
+            st.error(f"Dev login failed: HTTP {code}")
+
     st.markdown("---")
     st.subheader("🔗 API Base")
     new_base = st.text_input("Backend URL", value=API_BASE)
@@ -254,6 +263,17 @@ with tab_verify:
 with tab_auth:
     st.header("🔐 Auth Endpoints")
 
+    st.subheader("🚀 Dev Login (no Google needed)")
+    st.caption("Uses the backend's `dev-test-token` bypass to mint a real JWT instantly.")
+    if st.button("🚀 Dev Login", type="primary"):
+        code, resp = api_post("/auth/google", body={"id_token": "dev-test-token"})
+        show_result("POST /auth/google (dev bypass)", code, resp)
+        if code == 200 and isinstance(resp, dict):
+            st.session_state.jwt_token = resp.get("access_token", "")
+            st.success("✅ Logged in! Token saved to the sidebar — protected endpoints will now work.")
+            st.rerun()
+
+    st.markdown("---")
     st.subheader("GET /auth/me")
     st.caption("Returns the profile of the currently logged-in user.")
     if st.button("Test GET /auth/me"):
@@ -525,13 +545,20 @@ with tab_sentiment:
 
     yt_id = st.text_input("YouTube Channel ID", value="UC_x5XG1OV2P6uZZ5FSM9Ttw", key="yt_id_sentiment")
     max_comments = st.slider("Max comments to fetch", 5, 50, 20)
+    st.caption("No YOUTUBE_API_KEY? The backend falls back to demo comments so the NLP model still runs. "
+               "Or paste your own comments below to analyze them directly:")
+    custom_comments_raw = st.text_area("Custom comments (one per line, optional)", height=120,
+                                       key="custom_comments")
 
     if st.button("Run Sentiment Analysis"):
+        body = {"channel_id": yt_id, "max_comments": max_comments}
+        custom = [c.strip() for c in custom_comments_raw.splitlines() if c.strip()]
+        if custom:
+            body["comments"] = custom
         with st.spinner("Calling POST /sentiment/analyze on the backend..."):
-            code, resp = api_post("/sentiment/analyze", body={
-                "channel_id": yt_id,
-                "max_comments": max_comments
-            })
+            code, resp = api_post("/sentiment/analyze", body=body)
+        if isinstance(resp, dict) and resp.get("demo_mode"):
+            st.info("ℹ️ Demo mode: YouTube data unavailable, so the model ran on sample/custom comments.")
 
         if code is None:
             st.error(resp)
@@ -610,25 +637,47 @@ with tab_simulator:
 
     st.markdown("---")
 
-    # Manual one-shot trade trigger
-    st.subheader("Manual Trade Trigger")
-    sim_creator_id = st.number_input("Creator ID to trade on", min_value=1, value=1, step=1, key="sim_cid")
-    sim_action = st.radio("Action", ["Buy", "Sell"], horizontal=True)
-    sim_amount = st.slider("Amount (passes)", 1, 5, 1)
+    # Manual one-shot trade trigger — executes a real (mock) buy/sell that
+    # updates the DB + portfolio and broadcasts a WebSocket tick.
+    st.subheader("Manual Trade Trigger (mock buy/sell — no MetaMask)")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("📊 Get current price first"):
-            code, resp = api_get(f"/creators/{sim_creator_id}/quote/buy", params={"amount": sim_amount})
-            show_result("Buy Quote", code, resp)
-            if code == 200 and isinstance(resp, dict):
-                price = resp.get("price", resp.get("total", 0))
-                st.info(f"Buying {sim_amount} pass(es) will cost ≈ ${price/1e6:.4f} USDC")
+    code, creators_list = api_get("/creators")
+    options = {}
+    if code == 200 and isinstance(creators_list, list):
+        for c in creators_list:
+            options[f"#{c['id']} — {c.get('name', '?')} (${c.get('price', 0)/1e6:.2f})"] = c["id"]
 
-    with col2:
-        if st.button("Check market status"):
-            code, resp = api_get("/market/status")
-            show_result("Market Status", code, resp)
+    if not options:
+        st.warning("No creators available. Seed them with `.venv/bin/python testing/seed_creators.py`.")
+    else:
+        picked = st.selectbox("Creator", list(options.keys()), key="sim_pick")
+        sim_creator_id = options[picked]
+        sim_wallet = st.text_input("Wallet (mock)", value="0xDEV0000000000000000000000000000000000001", key="sim_wallet")
+        sim_amount = st.slider("Amount (passes)", 1, 5, 1, key="sim_amount")
+
+        q1, q2 = st.columns(2)
+        with q1:
+            if st.button("📊 Get buy quote"):
+                code, resp = api_get(f"/creators/{sim_creator_id}/quote/buy", params={"amount": sim_amount})
+                show_result("Buy Quote", code, resp)
+        with q2:
+            if st.button("📊 Get sell quote"):
+                code, resp = api_get(f"/creators/{sim_creator_id}/quote/sell", params={"amount": sim_amount})
+                show_result("Sell Quote", code, resp)
+
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button("🟢 EXECUTE BUY", type="primary", use_container_width=True):
+                with st.spinner("Executing mock buy..."):
+                    code, resp = api_post("/market/mock/buy", body={
+                        "wallet_address": sim_wallet, "creator_id": sim_creator_id, "amount": sim_amount})
+                show_result("POST /market/mock/buy", code, resp)
+        with b2:
+            if st.button("🔴 EXECUTE SELL", use_container_width=True):
+                with st.spinner("Executing mock sell..."):
+                    code, resp = api_post("/market/mock/sell", body={
+                        "wallet_address": sim_wallet, "creator_id": sim_creator_id, "amount": sim_amount})
+                show_result("POST /market/mock/sell", code, resp)
 
     st.markdown("---")
     st.subheader("WebSocket Live Feed Monitor")

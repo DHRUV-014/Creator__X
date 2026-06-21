@@ -45,6 +45,7 @@ import asyncio
 from datetime import datetime, timezone
 from app.websocket.manager import manager
 from sqlalchemy.future import select
+from starlette.concurrency import run_in_threadpool
 
 class MockTradeReq(BaseModel):
     wallet_address: str
@@ -112,6 +113,65 @@ async def mock_buy(req: MockTradeReq, db: AsyncSession = Depends(get_db)):
     except Exception as e:
         import traceback
         return {"status": "error", "message": str(e), "traceback": traceback.format_exc()}
+
+class OnchainTradeReq(BaseModel):
+    creator_id: int
+    amount: int = 1
+
+
+@router.post("/onchain/buy")
+async def onchain_buy(req: OnchainTradeReq, db: AsyncSession = Depends(get_db)):
+    """REAL on-chain buy via the backend (custodial) wallet — sends a real tx on Base Sepolia."""
+    res = await db.execute(select(Creator).where(Creator.id == req.creator_id))
+    creator = res.scalars().first()
+    if not creator or not creator.token_contract:
+        raise HTTPException(status_code=404, detail="Creator or contract not found")
+
+    result = await run_in_threadpool(Web3Service.execute_onchain_buy, creator.token_contract, req.amount)
+
+    pe = PriceEvent(
+        creator_id=creator.id, event_type="BUY",
+        price_usdc=result["price_usdc"], supply=result["supply"],
+        tx_hash=result["tx_hash"], block_number=0,
+        block_timestamp=datetime.now(timezone.utc),
+    )
+    db.add(pe)
+    await db.commit()
+
+    asyncio.create_task(manager.broadcast(creator.id, {
+        "type": "tick", "creator_id": creator.id,
+        "data": {"price": result["price_usdc"] / 1e6, "supply": result["supply"],
+                 "event": "buy", "timestamp": int(time.time())},
+    }))
+    return result
+
+
+@router.post("/onchain/sell")
+async def onchain_sell(req: OnchainTradeReq, db: AsyncSession = Depends(get_db)):
+    """REAL on-chain sell via the backend (custodial) wallet."""
+    res = await db.execute(select(Creator).where(Creator.id == req.creator_id))
+    creator = res.scalars().first()
+    if not creator or not creator.token_contract:
+        raise HTTPException(status_code=404, detail="Creator or contract not found")
+
+    result = await run_in_threadpool(Web3Service.execute_onchain_sell, creator.token_contract, req.amount)
+
+    pe = PriceEvent(
+        creator_id=creator.id, event_type="SELL",
+        price_usdc=result["price_usdc"], supply=result["supply"],
+        tx_hash=result["tx_hash"], block_number=0,
+        block_timestamp=datetime.now(timezone.utc),
+    )
+    db.add(pe)
+    await db.commit()
+
+    asyncio.create_task(manager.broadcast(creator.id, {
+        "type": "tick", "creator_id": creator.id,
+        "data": {"price": result["price_usdc"] / 1e6, "supply": result["supply"],
+                 "event": "sell", "timestamp": int(time.time())},
+    }))
+    return result
+
 
 @router.post("/mock/sell")
 async def mock_sell(req: MockTradeReq, db: AsyncSession = Depends(get_db)):

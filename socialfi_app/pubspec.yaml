@@ -35,7 +35,8 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   flutter_bloc: ^9.1.1
-  reown_walletkit: ^1.1.0
+  reown_appkit: ^1.4.0
+  web3dart: ^2.7.3
   webview_flutter: ^4.14.0
   http: ^1.1.0
   web_socket_channel: ^3.0.3

@@ -19,6 +19,25 @@ router = APIRouter(prefix="/sentiment", tags=["sentiment"])
 class AnalyzeRequest(BaseModel):
     channel_id: str
     max_comments: int = 20
+    # Optional: run the NLP model on these comments directly instead of
+    # fetching from YouTube (useful for demos / when no YOUTUBE_API_KEY is set).
+    comments: list[str] | None = None
+
+
+# Sample comments used when YouTube data is unavailable (dummy API key) so the
+# real RoBERTa model still runs and the pipeline can be demonstrated end-to-end.
+DEMO_COMMENTS = [
+    "This creator is absolutely amazing, best content on the platform!",
+    "Love every single video, keep up the incredible work!",
+    "Honestly the quality dropped a lot lately, kind of disappointed.",
+    "Not sure how I feel about this one, it was okay I guess.",
+    "Subscribed instantly, this is gold. So underrated!",
+    "Worst video yet, total waste of my time.",
+    "The editing and explanations are top tier, learned so much.",
+    "Meh. Nothing special here, seen better.",
+    "You deserve way more subscribers, this helped me a ton!",
+    "Pure genius content, I watch every upload twice.",
+]
 
 
 @router.post("/analyze")
@@ -47,17 +66,35 @@ async def analyze_channel(req: AnalyzeRequest):
             )
         )
 
-    # 1. Fetch YouTube channel metrics
+    # 1. Fetch YouTube channel metrics (falls back to demo data if the
+    #    YouTube API is unavailable, e.g. no real YOUTUBE_API_KEY configured).
+    demo_mode = False
     try:
         metrics = await YouTubeService.get_channel_metrics(req.channel_id)
-    except HTTPException as e:
-        raise e
     except Exception as e:
-        logger.error(f"YouTube API error for {req.channel_id}: {e}")
-        raise HTTPException(status_code=400, detail=f"Failed to fetch YouTube data: {str(e)}")
+        logger.warning(f"YouTube metrics unavailable for {req.channel_id} ({e}); using demo metrics.")
+        demo_mode = True
+        metrics = {
+            "channel_id": req.channel_id,
+            "channel_name": "Demo Channel",
+            "subscribers": 250_000,
+            "tier": 1,
+            "base_price_usdc": 5,
+            "k_value": 5,
+        }
 
-    # 2. Fetch comments
-    comments = await fetch_youtube_comments(req.channel_id, max_results=req.max_comments)
+    # 2. Get comments: explicit ones from the request, else YouTube, else demo set.
+    if req.comments:
+        comments = req.comments
+    else:
+        try:
+            comments = await fetch_youtube_comments(req.channel_id, max_results=req.max_comments)
+        except Exception as e:
+            logger.warning(f"YouTube comments unavailable ({e}); using demo comments.")
+            comments = []
+        if not comments:
+            demo_mode = True
+            comments = DEMO_COMMENTS[: max(5, req.max_comments)]
 
     # 3. Run NLP
     modifier_bps = compute_modifier(comments)
@@ -88,6 +125,7 @@ async def analyze_channel(req: AnalyzeRequest):
         signal_label = "Neutral — no strong opinion signal"
 
     return {
+        "demo_mode": demo_mode,
         "channel": {
             "id": req.channel_id,
             "name": metrics.get("channel_name", ""),
